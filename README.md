@@ -171,23 +171,54 @@ uvicorn app.main:app --reload
 pytest
 ```
 
+## Generating synthetic patients and loading them into HAPI FHIR (Phase 1)
+
+```bash
+# Generate ~300 Synthea patients (FHIR R4 bundles, incl. hospital/practitioner
+# reference bundles the patient bundles conditionally depend on)
+./scripts/generate_synthea_patients.sh 300 20260809 Massachusetts
+
+# Load them into a running HAPI FHIR server (via docker compose, or any
+# HAPI FHIR R4 server reachable at --fhir-base-url)
+python scripts/load_fhir_bundles.py \
+  --fhir-base-url http://localhost:8080/fhir \
+  --bundles-dir data/synthea/output/fhir \
+  --wait
+
+# Verify real FHIR REST functionality
+FHIR_BASE_URL=http://localhost:8080/fhir pytest tests/integration/test_hapi_fhir_rest.py -v
+```
+
+See `docs/fhir_resource_relationships.md` for how the generated data is
+structured (coding systems, referencing, bundle load order).
+
 ## Running the demo
 
 Not yet available — the demo workflow (patient/trial selection, per-criterion
 evidence, safety flags, decision log) ships in Phase 6/7. This section will
 be filled in at that point.
 
-## Limitations (current, Phase 0)
+## Limitations (current, through Phase 1)
 
-- No agents, RAG pipeline, MCP gateway, or FHIR data are implemented yet —
-  this phase is infrastructure and application skeleton only.
+- No agents, RAG pipeline, or MCP gateway are implemented yet.
 - `/health/ready` will report `hapi_fhir: false` until the HAPI FHIR
   container finishes its first-boot schema migration (up to ~90s).
 - `docker compose up` has been validated for config correctness
-  (`docker compose config -q`) but not run end-to-end in the development
-  sandbox used to build this phase, because that sandbox blocks Docker Hub
-  image pulls outbound. See PROJECT_LOG.md for details. Please verify
-  `docker compose up -d --build` on your machine and report any issues.
+  (`docker compose config -q`) but has not been run end-to-end in the
+  development sandbox used to build this project, because that sandbox
+  blocks all Docker image pulls outbound (confirmed against Docker Hub,
+  GHCR, GCR, and ECR Public). Phase 1's FHIR REST functionality was
+  instead verified against a HAPI FHIR server built from source and run
+  directly on the JVM — see PROJECT_LOG.md Phase 1 for the full story.
+  Please verify `docker compose up -d --build` on your machine before
+  relying on it.
+- The synthetic patient data used during development is not committed to
+  the repo (regenerable via `scripts/generate_synthea_patients.sh`) and
+  was loaded into an ephemeral, non-persistent H2-backed FHIR server for
+  verification — it does not currently live in the Postgres-backed
+  `hapi-fhir` service from `docker-compose.yml`. Loading it there is just
+  `scripts/load_fhir_bundles.py` pointed at that server once Docker access
+  is available.
 
 ## Privacy / safety considerations
 

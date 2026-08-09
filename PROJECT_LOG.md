@@ -103,3 +103,144 @@ been reviewed but not run to green in this session.
   and can be tested against a specific version.
 
 ---
+
+## Phase 1 — Synthetic Patient Population
+
+**Date:** 2026-08-09
+**Status:** COMPLETE
+
+### What was implemented
+
+- `scripts/generate_synthea_patients.sh` — downloads the Synthea
+  "with-dependencies" jar (if not already present) and runs it to produce
+  a synthetic population, exporting FHIR R4 transaction Bundles (one per
+  patient) plus hospital/practitioner reference bundles.
+- `scripts/load_fhir_bundles.py` — loads those Bundles into a HAPI FHIR
+  server via the FHIR transaction endpoint (`POST {base}/`), in the
+  correct order (hospital/practitioner reference bundles first, since
+  patient bundles conditionally reference `Practitioner` by NPI
+  identifier), with progress reporting and a `--wait` flag to block until
+  the server's `/metadata` responds.
+- `docs/fhir_resource_relationships.md` — documents the actual bundle
+  structure, coding systems, referencing, date, and unit handling observed
+  in the generated data (see below for the substance of these findings).
+- `tests/integration/test_hapi_fhir_rest.py` — 9 tests against a **live**
+  HAPI FHIR server verifying real REST behavior: capability statement,
+  population size, resource read, 404 on unknown id, LOINC/SNOMED/RxNorm
+  coding on Observation/Condition/MedicationRequest, `?patient=` scoping,
+  and well-formed empty search results. Skips cleanly (not an error) if no
+  FHIR server is reachable at `$FHIR_BASE_URL`.
+
+### Data generated
+
+Ran Synthea (seed `20260809`, Massachusetts) to generate **333 patients
+(299 alive, 34 deceased)**, exported as **331 FHIR bundle files** (329
+patient bundles + 1 hospital-information + 1 practitioner-information
+bundle) — within the requested 200–500 range. Verified varied resource
+types per patient (Condition, Observation, MedicationRequest,
+MedicationAdministration, Procedure, Immunization, DiagnosticReport,
+CarePlan, Encounter, etc.).
+
+### How the HAPI FHIR server was actually run in this session
+
+**`docker compose up` for `hapi-fhir` could not be exercised in this
+sandbox** — as recorded in the Phase 0 log, the sandbox's outbound network
+policy blocks all Docker image blob pulls, regardless of registry
+(confirmed against Docker Hub, GHCR, GCR, ECR Public — all fail identically
+at the CDN layer). This is unchanged from Phase 0 and is an environment
+restriction, not a project defect.
+
+To still meet Phase 1's requirement of exercising *real* FHIR REST
+functionality (not reading Synthea JSON files directly), a HAPI FHIR JPA
+server (v8.10.0, R4) was built from source
+(`hapifhir/hapi-fhir-jpaserver-starter`, cloned read-only via git — Maven
+Central is reachable from this sandbox even though Docker registries are
+not) as an executable Spring Boot WAR, and run directly on the JVM with an
+in-memory H2 database (`java -jar target/ROOT.war --server.port=8080`).
+This is a **development-only substitute for the `docker compose`-managed
+`hapi-fhir` service** used to unblock verification in this sandbox; the
+project's actual deployment path remains the Dockerized HAPI FHIR +
+dedicated Postgres defined in `docker-compose.yml`, which should be used
+for anything beyond this kind of constrained verification. The H2-backed
+run is not persisted anywhere in the repo (it's an ephemeral local
+process); nothing about the application code depends on it.
+
+One real bug was found and fixed via this process: the first load attempt
+(with hospital/practitioner FHIR export disabled) failed 100% — every
+patient transaction 404'd on a conditional `Practitioner?identifier=...`
+reference, because the referenced Practitioner resources didn't exist yet.
+Fixed by enabling `--exporter.hospital.fhir.export` /
+`--exporter.practitioner.fhir.export` in the generation script and loading
+those bundles before patient bundles in the loader. A second issue —
+the JVM running the H2-backed server hit `OutOfMemoryError` partway
+through a 331-bundle load with default heap sizing — was resolved by
+restarting with `-Xmx8g`; this is specific to running the whole JPA server
+in-process on the JVM's default heap and does not apply to the
+Docker-Compose-managed deployment (which runs in its own container with
+its own memory limits, not the default JVM heap fraction of the host).
+
+### Tests run
+
+```
+$ FHIR_BASE_URL=http://localhost:8080/fhir pytest -v
+```
+
+**12 passed** (3 Phase-0 unit tests + 9 Phase-1 FHIR integration tests).
+Verified directly against the live server:
+
+- `Patient` count: 330
+- `Observation` count: 138,564
+- `Condition` count: 11,085
+- `MedicationRequest` count: 13,779
+- Coding systems confirmed: LOINC (`http://loinc.org`) on Observations
+  (with UCUM units, e.g. HbA1c `4548-4` = `7.04 %`), SNOMED CT
+  (`http://snomed.info/sct`) on Conditions, RxNorm
+  (`http://www.nlm.nih.gov/research/umls/rxnorm`) on MedicationRequest.
+- `Patient/{id}` read for a known id → 200; unknown id → 404.
+- `Observation?patient={id}&code=http://loinc.org|...` and
+  `Condition?patient={id}` correctly scope results to that patient.
+- A deliberately implausible search (`code=http://loinc.org|99999-9`)
+  returns a well-formed empty `searchset` Bundle, not an error — important
+  because the EHR Auditor (Phase 4) needs to distinguish "no data" from "a
+  broken query."
+
+### FHIR resource relationships (see docs/fhir_resource_relationships.md for full detail)
+
+- Synthea exports one `transaction`-type Bundle per patient, with
+  `urn:uuid:` fullUrls and per-entry `request: {method: POST, url:
+  <ResourceType>}` — designed to be POSTed as a single FHIR transaction so
+  the server resolves internal cross-references atomically.
+- Patient bundles conditionally reference `Practitioner` (by NPI
+  identifier) and `Organization` — these must be loaded from the separate
+  hospital/practitioner-information bundles first.
+- Clinical resources reference `Patient` via `subject.reference`; after
+  transaction load this becomes a real `Patient/{server-id}` reference,
+  queryable via `?patient={id}` search parameters.
+- Coding systems: LOINC (Observation), SNOMED CT (Condition, with a
+  separate `clinicalStatus` using the HL7 condition-clinical CodeSystem),
+  RxNorm (MedicationRequest). Dates are ISO 8601 with timezone. Observation
+  values carry explicit UCUM units.
+
+### Known limitations / issues at end of Phase 1
+
+- The HAPI FHIR server used for verification in this session was built
+  from source and run standalone (H2 in-memory) rather than via
+  `docker compose up`, for the sandbox-network reasons above. **The
+  Docker-Compose path (Postgres-backed HAPI FHIR) is still unverified
+  end-to-end** and should be checked in an environment with normal
+  registry access before relying on it for later phases or a demo.
+- Data loaded into the standalone H2-backed server is **not persisted** —
+  it will be lost when that process is stopped. Re-running
+  `scripts/generate_synthea_patients.sh` + `scripts/load_fhir_bundles.py`
+  regenerates and reloads it deterministically (fixed seed).
+- 1 of 331 bundle loads hit a transient timeout on first attempt and
+  succeeded on retry; the loader does not currently auto-retry failed
+  bundles, so a full-batch load should have its exit code / failure count
+  checked and failures retried manually (or the loader extended with
+  retry logic) before treating a load as complete.
+- Practitioner/Organization resources are loaded but not used by any
+  application logic yet (out of scope for the MCP gateway tools planned in
+  Phase 3, which only need Patient/Observation/Condition/
+  MedicationRequest).
+
+---
