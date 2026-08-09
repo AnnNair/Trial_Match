@@ -27,8 +27,19 @@ from pathlib import Path
 import httpx
 
 
+def _sort_key(path: Path) -> tuple[int, str]:
+    # hospitalInformation*/practitionerInformation* bundles contain the
+    # Organization/Practitioner resources that patient bundles conditionally
+    # reference (e.g. "Practitioner?identifier=...|<npi>"). They must be
+    # loaded first, or every patient bundle load 404s on that reference.
+    name = path.name
+    if "hospitalInformation" in name or "practitionerInformation" in name:
+        return (0, name)
+    return (1, name)
+
+
 def load_bundles(fhir_base_url: str, bundles_dir: Path, timeout: float = 60.0) -> tuple[int, int]:
-    bundle_files = sorted(bundles_dir.glob("*.json"))
+    bundle_files = sorted(bundles_dir.glob("*.json"), key=_sort_key)
     if not bundle_files:
         print(f"No bundle files found in {bundles_dir}", file=sys.stderr)
         return 0, 0

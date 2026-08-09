@@ -35,9 +35,15 @@ java -jar "$JAR_PATH" \
   -s "$SEED" -p "$POPULATION" \
   --exporter.baseDirectory="$SYNTHEA_DIR/output/" \
   --exporter.fhir.export=true \
-  --exporter.hospital.fhir.export=false \
-  --exporter.practitioner.fhir.export=false \
+  --exporter.hospital.fhir.export=true \
+  --exporter.practitioner.fhir.export=true \
   --generate.append_numbers_to_person_names=false \
   "$STATE"
+
+# hospitalInformation*/practitionerInformation* bundles contain the
+# Organization/Practitioner resources that patient bundles conditionally
+# reference (e.g. "Practitioner?identifier=...|<npi>"); they must be loaded
+# into the FHIR server BEFORE the patient bundles or every patient load
+# fails with a 404 on the conditional reference.
 
 echo "Done. FHIR bundles written to $SYNTHEA_DIR/output/fhir/"
