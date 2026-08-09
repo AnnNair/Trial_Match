@@ -1,0 +1,36 @@
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+env/
+.env
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Data artifacts (large, regenerable)
+data/synthea/output/
+data/synthea/*.jar
+data/trials/raw/
+data/trials/processed/
+data/eval/*.json
+
+# Docker volumes mounted locally
+docker/pgdata/
+docker/qdrant_storage/
+docker/hapi_data/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+
+# Logs
+*.log
