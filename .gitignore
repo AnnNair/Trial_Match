@@ -17,6 +17,7 @@ data/synthea/output/
 data/synthea/*.jar
 data/synthea/bin/
 data/hapi-fhir-cli/
+data/hapi-fhir-run/
 data/trials/raw/
 data/trials/processed/
 data/eval/*.json
