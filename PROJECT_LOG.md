@@ -244,3 +244,72 @@ Verified directly against the live server:
   MedicationRequest).
 
 ---
+
+## Interlude — `docker compose up` verification attempt on developer's machine
+
+**Date:** 2026-08-10
+**Status:** BLOCKED (environment issue, not a project defect); pivoting to native installs
+
+Per the Phase 0/1 limitations above, `docker compose up` had only been
+config-validated (`docker compose config -q`), never actually run, because
+the development sandbox used to build this project blocks all Docker image
+pulls outbound. The project owner attempted to verify it independently on
+their own Windows machine, to close that gap for real.
+
+### What was attempted
+
+- `docker` was not installed / not on PATH at all initially.
+- Attempted to install Docker Desktop, which requires WSL2 on Windows.
+- `wsl --install` failed immediately with a generic `Catastrophic failure`.
+- Manually enabled the two required Windows optional features via an
+  elevated PowerShell — **`dism.exe /online /enable-feature
+  /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart`** and
+  **`...featurename:VirtualMachinePlatform...`** — both confirmed
+  `The operation completed successfully.` after being re-run correctly
+  elevated (the first attempt, in a non-elevated window, failed with
+  `Error 740`).
+- Rebooted, then attempted the standalone WSL2 kernel update package
+  (`wsl_update_x64.msi`, from `https://aka.ms/wsl2kernel`) via `msiexec`
+  with verbose logging. It failed with **exit code 1603**; the log showed
+  the installer's `LaunchConditions` check explicitly rejecting the
+  install: `"This update only applies to machines with the Windows
+  Subsystem for Linux"` — i.e. it could not find a registered
+  `LxssManager` service, even though the optional feature had reported
+  success and a reboot had occurred.
+- Re-tried after confirming the reboot had actually happened: same result.
+- Tried the more modern `wsl --update` and `wsl --install -d Ubuntu`
+  (which no longer depend on the legacy standalone MSI) as a second path:
+  both hit the identical `Catastrophic failure` seen at the very start.
+
+### Conclusion
+
+This is a **real, reproducible break in this specific machine's WSL2/Windows
+Installer subsystem** — not a fluke, not a missed reboot, not a project
+configuration issue. Two independent WSL install mechanisms (the legacy
+kernel MSI and the modern `wsl --update`/`wsl --install` self-updating
+path) both failed the same way after the prerequisite Windows features
+were confirmed successfully enabled. Diagnosing *why* Windows Installer /
+WSL is broken at that depth on that machine (corrupted system files,
+policy restriction, OS build quirk, etc.) is outside the scope of this
+project and was not pursued further.
+
+**Decision:** stop attempting to get Docker/WSL2 working on this machine
+for now. `docker-compose.yml` remains the project's intended deployment
+path and is unchanged. For the project owner to actually run and see the
+application on this machine, we're pivoting to a **native-install path**:
+installing PostgreSQL, Qdrant, and HAPI FHIR directly on Windows (no
+containers, no WSL), the same approach already used to unblock Phase 1
+verification in the development sandbox (HAPI FHIR run as a plain
+Spring Boot `.war` on the JVM). Redis is deferred — nothing in the
+codebase depends on it yet (it's reserved for the Phase 6 clinician-review
+session state), so it can be skipped until it's actually needed.
+
+This does **not** change anything about the application code, the FastAPI
+service, or the Docker Compose file itself — only how the four
+infrastructure dependencies are run on this particular development
+machine, for the purpose of hands-on verification. `docker compose up`
+remains untested end-to-end on any machine as of this entry, and should
+still be verified on a machine/CI runner with working Docker before being
+relied upon.
+
+---
